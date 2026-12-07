@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { services, site } from '$lib/config';
 	import { budgets, loadDraft } from '$lib/utils/leadDraft';
 
@@ -12,7 +13,17 @@
 	let source = 'contact-form';
 	let prefilled = false;
 
+	const CAPTCHA_SCRIPT = 'https://web3forms.com/client/script.js';
+
 	onMount(() => {
+		if (!document.querySelector(`script[src="${CAPTCHA_SCRIPT}"]`)) {
+			const script = document.createElement('script');
+			script.src = CAPTCHA_SCRIPT;
+			script.async = true;
+			script.defer = true;
+			document.head.appendChild(script);
+		}
+
 		const draft = loadDraft();
 		if (!draft) return;
 		if (draft.projectType && projectTypes.includes(draft.projectType)) projectType = draft.projectType;
@@ -22,7 +33,7 @@
 		prefilled = true;
 	});
 
-	let status: 'idle' | 'sending' | 'success' | 'error' = 'idle';
+	let status: 'idle' | 'sending' | 'error' = 'idle';
 	let errorMessage = '';
 	let errors: Record<string, string> = {};
 
@@ -32,6 +43,7 @@
 		const email = String(data.get('email') || '').trim();
 		if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) next.email = 'Please enter a valid email.';
 		if (String(data.get('message') || '').trim().length < 10) next.message = 'A few words about the project, please.';
+		if (!String(data.get('h-captcha-response') || '')) next.captcha = 'Please complete the captcha.';
 		return next;
 	}
 
@@ -41,7 +53,7 @@
 
 		errors = validate(data);
 		if (Object.keys(errors).length > 0) {
-			(form.querySelector(`[name="${Object.keys(errors)[0]}"]`) as HTMLElement | null)?.focus();
+			(form.querySelector(`[name="${Object.keys(errors)[0]}"]`) as HTMLElement | null)?.focus?.();
 			return;
 		}
 
@@ -57,38 +69,20 @@
 			const result = await response.json();
 			if (!response.ok || !result.success) throw new Error(result.message || 'Submission failed');
 
-			status = 'success';
-			form.reset();
-			message = '';
-			prefilled = false;
 			window.gtag?.('event', 'generate_lead', { project_type: data.get('project_type') });
+			await goto('/contact/thanks');
 		} catch (err) {
 			status = 'error';
 			errorMessage = err instanceof Error ? err.message : 'Something went wrong.';
+			window.hcaptcha?.reset();
 		}
 	}
 </script>
 
-{#if status === 'success'}
-	<div class="card p-8 md:p-10 text-center" role="status">
-		<div class="grid place-items-center w-14 h-14 mx-auto mb-6 rounded-full bg-accent-muted text-accent">
-			<svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
-				<path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-			</svg>
-		</div>
-		<h2 class="text-2xl font-semibold mb-3">Thanks — message received!</h2>
-		<p class="text-text-50 mb-8">I'll get back to you within 24 hours. Want to skip the wait?</p>
-		<div class="flex flex-col sm:flex-row gap-3 justify-center">
-			<a href={site.bookingUrl} target="_blank" rel="noopener noreferrer" class="btn-primary">Book a 15-min call</a>
-			<button type="button" class="btn-secondary" on:click={() => (status = 'idle')}>Send another</button>
-		</div>
-	</div>
-{:else}
 	<form
 		action="https://api.web3forms.com/submit"
 		method="POST"
 		class="card p-6 md:p-8 space-y-5"
-		novalidate
 		on:submit|preventDefault={handleSubmit}
 	>
 		<input type="hidden" name="access_key" value={site.formAccessKey} />
@@ -108,13 +102,13 @@
 		<div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
 			<div>
 				<label for="name" class="label">Name</label>
-				<input id="name" name="name" type="text" autocomplete="name" class="input" placeholder="Jane Doe"
+				<input id="name" name="name" type="text" autocomplete="name" required class="input" placeholder="Jane Doe"
 					aria-invalid={!!errors.name} aria-describedby={errors.name ? 'name-error' : undefined} />
 				{#if errors.name}<p id="name-error" class="mt-1.5 text-sm text-red-400">{errors.name}</p>{/if}
 			</div>
 			<div>
 				<label for="email" class="label">Email</label>
-				<input id="email" name="email" type="email" autocomplete="email" class="input" placeholder="jane@company.com"
+				<input id="email" name="email" type="email" autocomplete="email" required class="input" placeholder="jane@company.com"
 					aria-invalid={!!errors.email} aria-describedby={errors.email ? 'email-error' : undefined} />
 				{#if errors.email}<p id="email-error" class="mt-1.5 text-sm text-red-400">{errors.email}</p>{/if}
 			</div>
@@ -151,10 +145,15 @@
 
 		<div>
 			<label for="message" class="label">Project details</label>
-			<textarea id="message" name="message" rows={prefilled ? 9 : 5} class="input resize-y" bind:value={message}
+			<textarea id="message" name="message" rows={prefilled ? 9 : 5} required minlength="10" class="input resize-y" bind:value={message}
 				placeholder="What are you building, who is it for, and what does success look like?"
 				aria-invalid={!!errors.message} aria-describedby={errors.message ? 'message-error' : undefined}></textarea>
 			{#if errors.message}<p id="message-error" class="mt-1.5 text-sm text-red-400">{errors.message}</p>{/if}
+		</div>
+
+		<div>
+			<div class="h-captcha" data-captcha="true"></div>
+			{#if errors.captcha}<p class="mt-1.5 text-sm text-red-400" role="alert">{errors.captcha}</p>{/if}
 		</div>
 
 		{#if status === 'error'}
@@ -177,4 +176,3 @@
 		</button>
 		<p class="text-xs text-text-100 text-center">I reply within 24 hours. Your details stay private.</p>
 	</form>
-{/if}
